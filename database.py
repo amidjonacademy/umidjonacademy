@@ -1,4 +1,5 @@
 import logging
+import os
 from typing import Any
 
 import asyncpg
@@ -31,11 +32,39 @@ class Database:
             rows = await conn.fetch(query, *args)
             return [dict(row) for row in rows]
 
+    @staticmethod
+    def _ssl_mode() -> str:
+        """
+        Railway ichki PostgreSQL — SSL shart emas (disable).
+        Supabase yoki tashqi DB — SSL kerak (require).
+        DATABASE_URL da 'supabase' so'zi bo'lsa avtomatik 'require' ishlatadi.
+        """
+        url = os.getenv("DATABASE_URL", "")
+        if "supabase" in url or "sslmode=require" in url:
+            return "require"
+        return "disable"
+
     async def init(self) -> None:
-        self._pool = await asyncpg.create_pool(self.database_url)
+        ssl = self._ssl_mode()
+        logger.info("Connecting to database (ssl=%s)...", ssl)
+        try:
+            self._pool = await asyncpg.create_pool(
+                self.database_url,
+                ssl=ssl,
+                min_size=1,
+                max_size=5,
+            )
+        except Exception:
+            logger.warning("SSL=%s failed, retrying with ssl=disable...", ssl)
+            self._pool = await asyncpg.create_pool(
+                self.database_url,
+                ssl="disable",
+                min_size=1,
+                max_size=5,
+            )
+
         async with self.pool.acquire() as conn:
             async with conn.transaction():
-                # Fanlar jadvali (dinamik)
                 await conn.execute("""
                     CREATE TABLE IF NOT EXISTS subjects (
                         id SERIAL PRIMARY KEY,
@@ -44,7 +73,6 @@ class Database:
                         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
-                # Kanallar jadvali
                 await conn.execute("""
                     CREATE TABLE IF NOT EXISTS channels (
                         id SERIAL PRIMARY KEY,
@@ -55,7 +83,6 @@ class Database:
                         added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
-                # Foydalanuvchilar
                 await conn.execute("""
                     CREATE TABLE IF NOT EXISTS users (
                         id SERIAL PRIMARY KEY,
@@ -67,7 +94,6 @@ class Database:
                         registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
-                # Darslar
                 await conn.execute("""
                     CREATE TABLE IF NOT EXISTS lessons (
                         id SERIAL PRIMARY KEY,
@@ -80,7 +106,6 @@ class Database:
                         added_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
-                # Quiz savollari
                 await conn.execute("""
                     CREATE TABLE IF NOT EXISTS quiz (
                         id SERIAL PRIMARY KEY,
@@ -93,7 +118,6 @@ class Database:
                         correct_option TEXT
                     )
                 """)
-                # Quiz natijalari
                 await conn.execute("""
                     CREATE TABLE IF NOT EXISTS quiz_results (
                         id SERIAL PRIMARY KEY,
@@ -104,10 +128,14 @@ class Database:
                         attempted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                     )
                 """)
-                await conn.execute("CREATE INDEX IF NOT EXISTS idx_users_tg ON users(telegram_id)")
-                await conn.execute("CREATE INDEX IF NOT EXISTS idx_lessons_main ON lessons(subject, level, lesson_number)")
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_users_tg ON users(telegram_id)"
+                )
+                await conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_lessons_main ON lessons(subject, level, lesson_number)"
+                )
 
-        logger.info("Database initialized")
+        logger.info("Database initialized ✅")
 
     async def close(self) -> None:
         if self._pool:
@@ -162,12 +190,13 @@ class Database:
         """, telegram_id, language)
 
     async def update_user_language(self, telegram_id: int, language: str) -> None:
-        await self._execute("UPDATE users SET language=$1 WHERE telegram_id=$2", language, telegram_id)
+        await self._execute(
+            "UPDATE users SET language=$1 WHERE telegram_id=$2", language, telegram_id
+        )
 
     async def update_user_level(self, telegram_id: int, level: str) -> None:
         await self._execute(
-            "UPDATE users SET level=$1, current_lesson=1 WHERE telegram_id=$2",
-            level, telegram_id,
+            "UPDATE users SET level=$1, current_lesson=1 WHERE telegram_id=$2", level, telegram_id
         )
 
     async def update_user_subject(self, telegram_id: int, subject: str) -> None:
@@ -212,7 +241,6 @@ class Database:
         return await self._fetchone("SELECT * FROM lessons WHERE id=$1", lesson_id)
 
     async def next_lesson_number(self, subject: str, level: str) -> int:
-        """Mavjud darslarning so'nggi raqamini+1 qaytaradi."""
         row = await self._fetchone(
             "SELECT MAX(lesson_number) as mx FROM lessons WHERE subject=$1 AND level=$2",
             subject, level,
