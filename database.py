@@ -32,7 +32,7 @@ class Database:
             return [dict(row) for row in rows]
 
     async def init(self) -> None:
-        self._pool = await asyncpg.create_pool(self.database_url, ssl="prefer")
+        self._pool = await asyncpg.create_pool(self.database_url)
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 # Fanlar jadvali (dinamik)
